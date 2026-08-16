@@ -2,6 +2,7 @@ import streamlit as st
 import pandas as pd
 import numpy as np
 import joblib
+import json
 import os
 
 st.set_page_config(page_title="AQI Predictor", page_icon="🌫️", layout="centered")
@@ -11,8 +12,9 @@ st.set_page_config(page_title="AQI Predictor", page_icon="🌫️", layout="cent
 def load_artifacts():
     base = os.path.dirname(__file__)
     reg_model = joblib.load(os.path.join(base, "aqi_model.pkl"))
-    imputer = joblib.load(os.path.join(base, "aqi_imputer.pkl"))
-    scaler = joblib.load(os.path.join(base, "aqi_scaler.pkl"))
+
+    with open(os.path.join(base, "preprocessing.json")) as f:
+        prep = json.load(f)
 
     clf_model, label_encoder = None, None
     clf_path = os.path.join(base, "aqi_classifier.pkl")
@@ -21,21 +23,19 @@ def load_artifacts():
         clf_model = joblib.load(clf_path)
         label_encoder = joblib.load(le_path)
 
-    return reg_model, imputer, scaler, clf_model, label_encoder
+    return reg_model, prep, clf_model, label_encoder
 
 
-reg_model, imputer, scaler, clf_model, label_encoder = load_artifacts()
+reg_model, prep, clf_model, label_encoder = load_artifacts()
 
-POLLUTANT_COLS = ["PM2.5", "PM10", "NO", "NO2", "NOx", "NH3", "CO", "SO2", "O3",
-                   "Benzene", "Toluene", "Xylene"]
-# Only keep columns the imputer was actually fit on
-POLLUTANT_COLS = [c for c in POLLUTANT_COLS if c in imputer.feature_names_in_] \
-    if hasattr(imputer, "feature_names_in_") else POLLUTANT_COLS
+MEDIANS = prep["medians"]
+MEANS = prep["means"]
+STDS = prep["stds"]
+POLLUTANT_COLS = list(MEDIANS.keys())
 
 REG_MODEL_NAME = type(reg_model).__name__
 CLF_MODEL_NAME = type(clf_model).__name__ if clf_model is not None else None
 
-# Rough AQI category color map (based on Indian CPCB AQI buckets)
 AQI_COLORS = {
     "Good": "#4CAF50",
     "Satisfactory": "#8BC34A",
@@ -47,7 +47,6 @@ AQI_COLORS = {
 
 
 def category_from_value(aqi_value: float) -> str:
-    """Fallback: derive a category from the numeric AQI using standard CPCB breakpoints."""
     if aqi_value <= 50:
         return "Good"
     elif aqi_value <= 100:
@@ -62,21 +61,34 @@ def category_from_value(aqi_value: float) -> str:
         return "Severe"
 
 
-def predict(pollutant_values: dict):
-    row = pd.DataFrame([{c: pollutant_values.get(c, np.nan) for c in POLLUTANT_COLS}])
-    row_imputed = pd.DataFrame(imputer.transform(row), columns=POLLUTANT_COLS)
+def manual_impute(values: dict) -> dict:
+    out = {}
+    for c in POLLUTANT_COLS:
+        v = values.get(c, None)
+        if v is None or (isinstance(v, float) and np.isnan(v)):
+            out[c] = MEDIANS[c]
+        else:
+            out[c] = v
+    return out
 
-    # Regression prediction
+
+def manual_scale(imputed: dict) -> list:
+    return [(imputed[c] - MEANS[c]) / STDS[c] if STDS[c] != 0 else 0.0 for c in POLLUTANT_COLS]
+
+
+def predict(pollutant_values: dict):
+    imputed = manual_impute(pollutant_values)
+    row_imputed = pd.DataFrame([imputed], columns=POLLUTANT_COLS)
+
     if REG_MODEL_NAME == "LinearRegression":
-        reg_input = scaler.transform(row_imputed)
+        reg_input = [manual_scale(imputed)]
     else:
         reg_input = row_imputed
     aqi_value = float(reg_model.predict(reg_input)[0])
 
-    # Classification prediction (if available), else fall back to rule-based bucket
     if clf_model is not None:
         if CLF_MODEL_NAME == "LogisticRegression":
-            clf_input = scaler.transform(row_imputed)
+            clf_input = [manual_scale(imputed)]
         else:
             clf_input = row_imputed
         pred_idx = clf_model.predict(clf_input)[0]
@@ -106,7 +118,6 @@ with st.sidebar:
 st.subheader("Enter pollutant readings")
 st.write("Leave a field at 0 if you don't have that reading — it'll be imputed.")
 
-# Sensible default/example values so the demo works out of the box
 defaults = {
     "PM2.5": 80.0, "PM10": 120.0, "NO": 10.0, "NO2": 30.0, "NOx": 35.0,
     "NH3": 15.0, "CO": 1.0, "SO2": 12.0, "O3": 25.0,
