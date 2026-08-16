@@ -1,7 +1,6 @@
 streamlit
 pandas
 numpy
-scikit-learn==1.6.1
-xgboost==3.3.0
+scikit-learn>=1.4,<2.0
+xgboost>=2.0,<4.0
 joblib
-
